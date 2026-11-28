@@ -2,14 +2,24 @@ package bookoverflow_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"time"
 
 	"github.com/deployagram/deployagram-go-bookoverflow-ginkgo-httptest-kafkago-demo/bookoverflow"
+	"github.com/deployagram/deployagram-go/core"
+	deployagramginkgo "github.com/deployagram/deployagram-go/ginkgo"
+	"github.com/deployagram/deployagram-go/gotest"
 	"github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
 )
+
+// classicBooksRouting sends BookOverflow -> ClassicBooks through the Proxy, which reaches the double on the host.
+func classicBooksRouting(port int) map[string]string {
+	return core.Route("BookOverflow", "ClassicBooks", "ClassicBooks/random",
+		fmt.Sprintf("http://host.docker.internal:%d/ClassicBooks/random", port))
+}
 
 var _ = ginkgo.Describe("BookOverflowTest", func() {
 	var (
@@ -21,18 +31,24 @@ var _ = ginkgo.Describe("BookOverflowTest", func() {
 	ginkgo.BeforeEach(func() {
 		classicBooks = startClassicBooksDouble(ginkgo.GinkgoT(), refactoring)
 		topic = givenUniqueTopic(ginkgo.GinkgoT())
-		server = startBookOverflow(topic, classicBooks.URL())
+		server = startBookOverflow(topic, gotest.Environment().ProxyURL)
+	})
+
+	// Installed after the BeforeEach above, so the double's port is known when the routing is posted.
+	deployagramginkgo.Instrument(deployagramginkgo.Config{
+		Name:        "BookOverflowTest",
+		ProxyConfig: func() map[string]string { return classicBooksRouting(classicBooks.Port()) },
 	})
 
 	ginkgo.It("suggestionIsPublished", func() {
-		response := whenSuggestionIsRequested(server.URL(), "vitest@nodejs.com")
+		response := whenSuggestionIsRequested(viaProxy(server.server), "vitest@nodejs.com")
 
 		thenResponseIsTheBook(response, refactoring)
 		thenSuggestionIsOnKafka(topic)
 	})
 
 	ginkgo.It("rejectsARequestWithoutAnEmail", func() {
-		response := whenSuggestionIsRequested(server.URL(), "")
+		response := whenSuggestionIsRequested(viaProxy(server.server), "")
 
 		thenTheRequestIsRefused(response)
 	})

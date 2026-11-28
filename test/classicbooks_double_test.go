@@ -18,7 +18,8 @@ type classicBooksDouble struct {
 
 func startClassicBooksDouble(t ginkgoTB, book bookoverflow.BookSuggestion) *classicBooksDouble {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	// Listens on every interface, so the Proxy, in Docker, can reach it through host.docker.internal.
+	listener, err := net.Listen("tcp", "0.0.0.0:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,6 +37,11 @@ func startClassicBooksDouble(t ginkgoTB, book bookoverflow.BookSuggestion) *clas
 	double.server.Start()
 	ginkgo.DeferCleanup(double.server.Close)
 	return double
+}
+
+// Port is the double's port on this machine.
+func (d *classicBooksDouble) Port() int {
+	return d.port
 }
 
 // URL is the double's address as the application calls it.

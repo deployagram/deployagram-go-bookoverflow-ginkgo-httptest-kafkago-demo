@@ -1,40 +1,32 @@
 package bookoverflow_test
 
 import (
-	"context"
+	"github.com/deployagram/deployagram-go-bookoverflow-ginkgo-httptest-kafkago-demo/bookoverflow"
+	kafkagoinst "github.com/deployagram/deployagram-go/kafka-kafkago"
+	"github.com/onsi/ginkgo/v2"
+	"github.com/onsi/gomega"
+	"github.com/segmentio/kafka-go"
 	"net/http/httptest"
 	"os"
 	"testing"
 
-	"github.com/deployagram/deployagram-go-bookoverflow-ginkgo-httptest-kafkago-demo/bookoverflow"
 	"github.com/deployagram/deployagram-go-bookoverflow-ginkgo-httptest-kafkago-demo/internal/registry"
+	"github.com/deployagram/deployagram-go/gotest"
 	kafkastack "github.com/deployagram/deployagram-go/kafka-stack"
-	"github.com/onsi/ginkgo/v2"
-	"github.com/onsi/gomega"
 )
 
-// brokers and registryURL point at the Kafka stack that TestMain starts for the package.
-var (
-	brokers     []string
-	registryURL string
-)
-
-// TestMain starts one Kafka broker and Schema Registry for the package, and stops them after the tests.
+// TestMain starts the Collector, then the Kafka broker and Schema Registry, and points the Collector at them.
 func TestMain(m *testing.M) {
-	stack, err := kafkastack.Start(context.Background())
-	if err != nil {
-		os.Stderr.WriteString("could not start Kafka: " + err.Error() + "\n")
-		os.Exit(1)
-	}
-	brokers = []string{stack.Bootstrap}
-	registryURL = stack.RegistryURL
-	code := m.Run()
-	stack.Stop()
-	os.Exit(code)
+	os.Exit(gotest.MainWith(m, kafkastack.EnvironmentOptions(), kafkastack.BeforeRun))
+}
+
+// kafkaBrokers returns the broker that BeforeRun started for the run.
+func kafkaBrokers() []string {
+	return []string{kafkastack.Current().Bootstrap}
 }
 
 func schemaRegistry() *registry.Client {
-	return registry.New(registryURL)
+	return registry.New(kafkastack.Current().RegistryURL)
 }
 
 // serverUnderTest is BookOverflow served over HTTP for one spec.
@@ -48,16 +40,21 @@ func (s *serverUnderTest) URL() string {
 }
 
 // startBookOverflow runs BookOverflow for one spec, publishing to topic and asking ClassicBooks at classicBooksURL.
+// The writer is wrapped, so each acknowledged message is reported to the Collector.
 func startBookOverflow(topic, classicBooksURL string) *serverUnderTest {
+	logger := gotest.Environment().Logger
 	app, err := bookoverflow.New(bookoverflow.Config{
-		Brokers:         brokers,
+		Brokers:         kafkaBrokers(),
 		Topic:           topic,
 		Registry:        schemaRegistry(),
 		ClassicBooksURL: classicBooksURL,
+		WrapWriter: func(writer *kafka.Writer) bookoverflow.MessageWriter {
+			return kafkagoinst.NewWriter(writer, logger, "BookOverflow")
+		},
 	})
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 	ginkgo.DeferCleanup(app.Close)
-	server := httptest.NewServer(app.Handler())
+	server := serveOnAllInterfaces(app.Handler())
 	ginkgo.DeferCleanup(server.Close)
 	return &serverUnderTest{server: server}
 }
